@@ -149,6 +149,18 @@ IMPORTED CLOTHING (client v19)
   item art. An older client has no tiledata or art for these ids, so the items are
   invisible there: the server items must only go out after players have v19.
 
+GILDED FANCY HOODED ROBE (client v20)
+  v20 adds one more wearable for the shard in the reserved item block: the Gilded Fancy
+  Hooded Robe, item ids 0x4C38/0x4C39 (base/flip), anim id 1205, paperdoll gumps 0xC805
+  (51205, male) and 0xEF15 (61205, female) and item art 0x4C38/0x4C39 (44x43, like the stock
+  hooded shroud). patches/client/0010 lowers the EquipConv anim range again to start at
+  1205 (patch 0009 made it 1206). New files: TileData\gilded-robe.csv (the stock hooded
+  shroud 0x2683/0x2684 record with anim 1205, layer 22 and the PartialHue flag) and
+  EquipConv\gilded-robe.csv (world animation 970, the stock hooded shroud's, for bodies
+  400, 401, 605, 606). The cloth is grey (R=G=B) so a dye hue tints the robe; the gold trim
+  is not grey and stays gold. An older client has no tiledata or art for these ids, so the
+  robe is invisible there: the server item must only go out after players have v20.
+
 HD ART
   Since client v4 the game can draw HD art: every item, gump and land tile
   at twice the detail, drawn at the normal size (the difference shows most
