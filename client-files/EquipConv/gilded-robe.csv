@@ -1,0 +1,8 @@
+# UO Smallz Gilded Fancy Hooded Robe (client v20): body,itemAnimId,animGraphic,gump,hue   (client patch 0007)
+# body 400/401 human, 605/606 elf. itemAnimId 1205 needs patch 0010 (range 1205-1233). animGraphic 970 = the stock hooded shroud's
+# world animation; gump 0 = the itemAnimId (paperdoll gump 50000+1205 = 51205 = 0xC805 male, 60000+1205 = 61205 = 0xEF15 female);
+# hue 0 = the item's own hue
+400,1205,970,0,0
+401,1205,970,0,0
+605,1205,970,0,0
+606,1205,970,0,0

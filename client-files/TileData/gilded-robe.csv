@@ -1,0 +1,6 @@
+# UO Smallz Gilded Fancy Hooded Robe (client v20): id,flags,weight,layer,count,animId,hue,lightIndex,height,name
+# read by client patch 0005; 0x4C38-0x4C39 are in the reserved shard-item block 0x4C00-0x4CFF (patch 0008)
+# values = the stock hooded shroud 0x2683/0x2684 record byte for byte (flags 0x8404000, weight 1, layer 22, light 0, height 1) with
+# animId 970 -> 1205 and the PartialHue flag 0x40000 added (flags 0x8444000): the grey cloth takes a dye, the gold trim stays gold
+0x4C38,0x8444000,1,22,0,1205,0,0,1,hooded shroud
+0x4C39,0x8444000,1,22,0,1205,0,0,1,hooded shroud
