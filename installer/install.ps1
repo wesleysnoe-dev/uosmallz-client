@@ -46,7 +46,7 @@ function Test-ZipTempDir([string]$dir, [string]$temp = [IO.Path]::GetTempPath())
 
 if (Test-ZipTempDir $ScriptDir) {
   $copy = if ($env:UOSMALLZ_INSTALLER_COPY) { $env:UOSMALLZ_INSTALLER_COPY } else { Join-Path $env:LOCALAPPDATA "UOSmallz-installer" }
-  $missing = @("install.ps1", "update-check.ps1", "map-merge.ps1", "launch.vbs") | Where-Object { -not (Test-Path -LiteralPath (Join-Path $ScriptDir $_)) }
+  $missing = @("install.ps1", "update-check.ps1", "map-merge.ps1", "launch.vbs", "rockslides\rockslides-removed.csv", "rockslides\land-fix.csv") | Where-Object { -not (Test-Path -LiteralPath (Join-Path $ScriptDir $_)) }
   if ($missing) {
     Write-Host ""
     Write-Host "[error] The installer is running from inside the zip, and Windows did not unpack all of it ($($missing -join ', ') missing)." -ForegroundColor Red
@@ -115,6 +115,13 @@ $ServerMapSha256    = @{
   "map0.mul"     = "64e5a0b530e071da69e5f698680b0e0043a49aa9aa025322781d4f55b4dfcbc4"
   "statics0.mul" = "2e362abf4cc55521bd2f673d6f71577fd7b42f9a3b4c293f5a998a7cfb5657c4"
   "staidx0.mul"  = "e8f9d96eaa33775428cf260b2a70146c8a6e1af98caac554642484718566789d"
+}
+# Ilshenar with the rockslides taken out (client v21), as on the server: map-merge.ps1
+# -Rockslides edits stock 7.0.23.1 files into these (rockslides\*.csv beside it).
+$ServerIlshenarSha256 = @{
+  "staidx2.mul"  = "cb9c75fb38a9005a15ea971c464953b8b013d0d3ebf00e757c812407250fa0ff"
+  "statics2.mul" = "3601d3a1f60ebb2389eb51466317d7c86c5265a8d6d59f6065e3ef78aaad380a"
+  "map2.mul"     = "d96b97c092cb2a4597866bee49e8360adfadb257cddde3a9a4d95c041c59c87c"
 }
 # The 2002-area merge (map-merge.ps1, classic map only) is OFF; the server is
 # not merged. UOSMALLZ_MAP_MERGE=1 runs it after an INSTALL_CLASSIC_MAP=1 swap.
@@ -309,6 +316,7 @@ function UseServerMap {
   Banner "Felucca map art (the server's: modern map, intact Magincia)"
   if (-not (RestoreModernMap)) { return }
   PasteMagincia
+  RemoveRockslides
   Test-ServerMap
 }
 
@@ -377,9 +385,31 @@ function PasteMagincia {
   }
 }
 
+# The Ilshenar rockslides, taken out the way the server's files were (map-merge.ps1
+# -Rockslides: stock 7.0.23.1 files only, SHA-256 checked before and after, backup in
+# _backup-before-rockslides, rockslides-applied.txt marks it done). Exit 2 = the files are
+# not stock (your own UO folder): left alone.
+function RemoveRockslides {
+  if (Test-Path (Join-Path $script:UOData "rockslides-applied.txt")) { Say "Ilshenar rockslides already removed."; return }
+  $merge = Join-Path $ScriptDir "map-merge.ps1"
+  if (-not (Test-Path (Join-Path $ScriptDir "rockslides\rockslides-removed.csv"))) { Warn "rockslides\*.csv missing from the installer; the Ilshenar rockslides stay (run install.bat from a fresh download)."; return }
+  Say "Taking the rockslides out of Ilshenar..."
+  $out = @(Invoke-Native "powershell.exe" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $merge, "-Rockslides", "-DataDir", $script:UOData, "-NoPause"))
+  $code = $LASTEXITCODE
+  if ($code -eq 0) { Ok "Ilshenar rockslides removed (as on the server)." }
+  else {
+    foreach ($l in $out) { Say $l }
+    if ($code -eq 2) { Warn "Your Ilshenar files are not the stock 7.0.23.1 ones, so the rockslides stay (they are gone on the server)." }
+    else { Warn "The rockslide removal did not run (close the game); run install.bat again." }
+  }
+}
+
 function Test-ServerMap {
   $off = @($T2AMulFiles | Where-Object {
     (Get-FileHash -LiteralPath (Join-Path $script:UOData $_) -Algorithm SHA256).Hash.ToLower() -ne $ServerMapSha256[$_]
+  })
+  $off += @($ServerIlshenarSha256.Keys | Sort-Object | Where-Object {
+    (Get-FileHash -LiteralPath (Join-Path $script:UOData $_) -Algorithm SHA256).Hash.ToLower() -ne $ServerIlshenarSha256[$_]
   })
   if ($off.Count -eq 0) { Ok "Your map files match the UO Smallz server's." }
   else { Warn "Your $($off -join ', ') differ from the server's: some places may look different in game (another UO data version?)." }

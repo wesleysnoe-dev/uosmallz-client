@@ -161,6 +161,23 @@ GILDED FANCY HOODED ROBE (client v20)
   is not grey and stays gold. An older client has no tiledata or art for these ids, so the
   robe is invisible there: the server item must only go out after players have v20.
 
+ILSHENAR ROCKSLIDES (client v21)
+  v21 takes the rockslides out of Ilshenar the way the shard's server did (2026-11-02):
+  310 boulder and rock statics in the passes and at the cave entrance to Central Ilshenar
+  (the entrance teleporter now works), and the three "Terrain Fallback" placeholder land
+  cells they hid are repainted as dirt. It edits three of your UO files: staidx2.mul,
+  statics2.mul (same size) and map2.mul. rockslides\rockslides-removed.csv and land-fix.csv
+  (in installer\, and in Client\launcher\ after an update) list every change.
+  Who gets it: a new install does it in install.bat; an installed client does it once, the
+  next time you start UO Smallz after updating to v21 (the game is not running then).
+  It only touches the stock 7.0.23.1 Ilshenar files, checked by SHA-256 before and after;
+  if you gave the installer your own UO folder with other Ilshenar files they are left alone
+  (rockslides-skipped.txt in that folder says so) and you will still walk through boulders
+  others see gone. Your three original files are kept in _backup-before-rockslides in the
+  UO folder. To undo: map-merge.ps1 -Rockslides -Revert -DataDir <your UO folder>.
+  Play on a v20 or older client and you still see and collide with the boulders (as before).
+  Linux: install.sh does it with pwsh, like Magincia.
+
 HD ART
   Since client v4 the game can draw HD art: every item, gump and land tile
   at twice the detail, drawn at the normal size (the difference shows most

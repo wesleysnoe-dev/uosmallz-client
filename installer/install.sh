@@ -179,10 +179,32 @@ paste_magincia() {
   else warn "The Magincia paste did not run (close the game); run install.sh again."; fi
 }
 
+# The Ilshenar rockslides, taken out the way the server's files were (map-merge.ps1
+# -Rockslides: stock files only, SHA-256 checked, backup in _backup-before-rockslides).
+declare -A SERVER_ILSHENAR_SHA=(
+  [staidx2.mul]="cb9c75fb38a9005a15ea971c464953b8b013d0d3ebf00e757c812407250fa0ff"
+  [statics2.mul]="3601d3a1f60ebb2389eb51466317d7c86c5265a8d6d59f6065e3ef78aaad380a"
+  [map2.mul]="d96b97c092cb2a4597866bee49e8360adfadb257cddde3a9a4d95c041c59c87c"
+)
+remove_rockslides() {
+  if [[ -f "${UO_DATA}/rockslides-applied.txt" ]]; then say "Ilshenar rockslides already removed."; return 0; fi
+  command -v pwsh >/dev/null || { warn "PowerShell (pwsh) not found: the Ilshenar rockslides stay (they are gone on the server). Install pwsh and run install.sh again."; return 0; }
+  [[ -f "$here/rockslides/rockslides-removed.csv" ]] || { warn "rockslides/*.csv missing from the installer; the Ilshenar rockslides stay."; return 0; }
+  local code=0
+  say "Taking the rockslides out of Ilshenar..."
+  pwsh -NoProfile -File "$here/map-merge.ps1" -Rockslides -DataDir "${UO_DATA}" -NoPause >/dev/null || code=$?
+  if [[ "${code}" == "0" ]]; then ok "Ilshenar rockslides removed (as on the server)."
+  elif [[ "${code}" == "2" ]]; then warn "Your Ilshenar files are not the stock 7.0.23.1 ones, so the rockslides stay (they are gone on the server)."
+  else warn "The rockslide removal did not run (close the game); run install.sh again."; fi
+}
+
 check_server_map() {
   local off="" f
   for f in ${MAP_FILES}; do
     [[ "$(sha256sum "${UO_DATA}/${f}" | cut -d' ' -f1)" == "${SERVER_MAP_SHA[${f}]}" ]] || off="${off} ${f}"
+  done
+  for f in "${!SERVER_ILSHENAR_SHA[@]}"; do
+    [[ "$(sha256sum "${UO_DATA}/${f}" 2>/dev/null | cut -d' ' -f1)" == "${SERVER_ILSHENAR_SHA[${f}]}" ]] || off="${off} ${f}"
   done
   if [[ -z "${off}" ]]; then ok "Your map files match the UO Smallz server's."
   else warn "Your${off} differ from the server's: some places may look different in game (another UO data version?)."; fi
@@ -191,7 +213,7 @@ check_server_map() {
 if [[ "${INSTALL_T2A_MAP}" == "1" ]]; then swap_t2a_map
 else
   banner "Felucca map art (the server's: modern map, intact Magincia)"
-  restore_modern_map; paste_magincia; check_server_map
+  restore_modern_map; paste_magincia; remove_rockslides; check_server_map
 fi
 
 cat > "$ROOT/Client/settings.json" <<JSON

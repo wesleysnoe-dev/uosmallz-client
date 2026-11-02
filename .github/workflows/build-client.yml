@@ -137,6 +137,9 @@ jobs:
           # the launcher rides along: update-check.ps1 copies these over itself after an update
           mkdir -p cuo/dist/launcher
           cp smallz/installer/update-check.ps1 smallz/installer/launch.vbs cuo/dist/launcher/
+          # v21: the Ilshenar rockslide step the launcher runs once (Invoke-RockslidesStep)
+          cp smallz/installer/map-merge.ps1 cuo/dist/launcher/
+          cp -r smallz/installer/rockslides cuo/dist/launcher/rockslides
           # the world map's places and icons, beside TazUO.exe where patch 0004 has the
           # world map look for them (made by uo-offline-dev's tools/map-markers)
           cp -r smallz/client-files/. cuo/dist/

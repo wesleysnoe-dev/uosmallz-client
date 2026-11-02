@@ -31,12 +31,19 @@
       again starts from that copy, so it is safe to repeat
     - Undo:  run-map-merge.bat -Magincia -Revert
     - magincia-paste.txt in the data folder records that it was done
+
+  -Rockslides (client v21): takes the Ilshenar rockslides out of the map the
+  way the server's files were edited (staidx2/statics2 statics, three land
+  cells in map2). Stock 7.0.23.1 files only, SHA-256 checked before and after;
+  backup in _backup-before-rockslides; undo with -Rockslides -Revert. Needs
+  rockslides\*.csv beside this script. Exit 0 done, 2 left alone, 1 failed.
 #>
 param(
   [string]$DataDir = "",
   [switch]$Revert,
   [switch]$NoKhaldun,
   [switch]$Magincia,
+  [switch]$Rockslides,
   [string]$From = "",
   [switch]$NoPause
 )
@@ -50,6 +57,7 @@ if ($PSVersionTable.PSEdition -eq "Core" -and $env:WINDIR) {
     if ($Revert) { $argList += "-Revert" }
     if ($NoKhaldun) { $argList += "-NoKhaldun" }
     if ($Magincia) { $argList += "-Magincia" }
+    if ($Rockslides) { $argList += "-Rockslides" }
     if ($From) { $argList += @("-From", $From) }
     if ($NoPause) { $argList += "-NoPause" }
     & $winPs @argList
@@ -195,6 +203,131 @@ public static class MapMerge
 
 '@
 
+$RockslidesSource = @'
+// Rockslides.cs - removes the Ilshenar rockslide statics (and repaints three
+// land cells) the way the shard's server files were made: each touched 8x8
+// block of statics2.mul is shrunk IN PLACE (kept entries rewritten at the
+// block's own offset in their original order, the freed tail zeroed, the
+// staidx2 length cut; a block left empty gets the stock empty entry -1,-1,-1),
+// so statics2.mul keeps its size. C# 5 for Windows PowerShell 5.1's compiler.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+public static class Rockslides
+{
+    private const int BlockHeight = 200;   // Ilshenar is 1600 tiles high: 200 blocks of 8
+
+    // srcDir holds the stock staidx2/statics2/map2; the edited files go to outDir.
+    public static string Apply(string srcDir, string removedCsv, string landCsv, string outDir)
+    {
+        byte[] idx = File.ReadAllBytes(Path.Combine(srcDir, "staidx2.mul"));
+        byte[] sta = File.ReadAllBytes(Path.Combine(srcDir, "statics2.mul"));
+        byte[] map = File.ReadAllBytes(Path.Combine(srcDir, "map2.mul"));
+        var log = new StringBuilder();
+
+        // ---- statics
+        var remove = new HashSet<string>();
+        var blocks = new SortedDictionary<int, bool>();
+        foreach (string raw in File.ReadAllLines(removedCsv))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith("#") || line.StartsWith("map")) continue;
+            string[] p = line.Split(',');
+            if (p.Length < 6 || int.Parse(p[0], CultureInfo.InvariantCulture) != 2) continue;
+            int id = Convert.ToInt32(p[1].Trim().Replace("0x", "").Replace("0X", ""), 16);
+            int hue = int.Parse(p[2], CultureInfo.InvariantCulture);
+            int x = int.Parse(p[3], CultureInfo.InvariantCulture);
+            int y = int.Parse(p[4], CultureInfo.InvariantCulture);
+            int z = int.Parse(p[5], CultureInfo.InvariantCulture);
+            remove.Add(Key(id, x, y, z, hue));
+            blocks[(x >> 3) * BlockHeight + (y >> 3)] = true;
+        }
+        if (remove.Count == 0) throw new InvalidOperationException("no removals in " + removedCsv);
+
+        var found = new HashSet<string>();
+        int removed = 0;
+        foreach (int b in blocks.Keys)
+        {
+            if ((long)b * 12 + 12 > idx.Length) throw new InvalidOperationException("block " + b + " is outside staidx2.mul");
+            int off = BitConverter.ToInt32(idx, b * 12);
+            int len = BitConverter.ToInt32(idx, b * 12 + 4);
+            if (off < 0 || len <= 0) continue;
+            if ((long)off + len > sta.Length) throw new InvalidOperationException("block " + b + " points outside statics2.mul");
+            int bx = b / BlockHeight, by = b % BlockHeight;
+            var keep = new List<byte[]>();
+            for (int p = off; p + 7 <= off + len; p += 7)
+            {
+                int id = BitConverter.ToUInt16(sta, p);
+                int x = bx * 8 + sta[p + 2], y = by * 8 + sta[p + 3];
+                int z = (sbyte)sta[p + 4];
+                int hue = BitConverter.ToUInt16(sta, p + 5);
+                string key = Key(id, x, y, z, hue);
+                if (remove.Contains(key))
+                {
+                    found.Add(key);
+                    removed++;
+                    continue;
+                }
+                var entry = new byte[7];
+                Buffer.BlockCopy(sta, p, entry, 0, 7);
+                keep.Add(entry);
+            }
+            Array.Clear(sta, off, len);
+            for (int i = 0; i < keep.Count; i++) Buffer.BlockCopy(keep[i], 0, sta, off + i * 7, 7);
+            if (keep.Count == 0)
+            {
+                BitConverter.GetBytes(-1).CopyTo(idx, b * 12);
+                BitConverter.GetBytes(-1).CopyTo(idx, b * 12 + 4);
+                BitConverter.GetBytes(-1).CopyTo(idx, b * 12 + 8);
+            }
+            else
+            {
+                BitConverter.GetBytes(keep.Count * 7).CopyTo(idx, b * 12 + 4);
+            }
+        }
+        if (found.Count != remove.Count)
+            throw new InvalidOperationException((remove.Count - found.Count) + " of " + remove.Count + " listed statics were not found: not the stock Ilshenar files");
+        log.AppendFormat("statics: {0} removed ({1} distinct) in {2} blocks\r\n", removed, found.Count, blocks.Count);
+
+        // ---- land (the id only; z stays)
+        int landDone = 0;
+        foreach (string raw in File.ReadAllLines(landCsv))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith("#") || line.StartsWith("map")) continue;
+            string[] p = line.Split(',');
+            if (p.Length < 6 || int.Parse(p[0], CultureInfo.InvariantCulture) != 2) continue;
+            int x = int.Parse(p[1], CultureInfo.InvariantCulture);
+            int y = int.Parse(p[2], CultureInfo.InvariantCulture);
+            int from = Convert.ToInt32(p[4].Trim().Replace("0x", "").Replace("0X", ""), 16);
+            int to = Convert.ToInt32(p[5].Trim().Replace("0x", "").Replace("0X", ""), 16);
+            long o = ((long)(x >> 3) * BlockHeight + (y >> 3)) * 196 + 4 + ((y & 7) * 8 + (x & 7)) * 3;
+            if (o + 3 > map.Length) throw new InvalidOperationException("land cell " + x + "," + y + " is outside map2.mul");
+            int cur = BitConverter.ToUInt16(map, (int)o);
+            if (cur != from) throw new InvalidOperationException("land cell " + x + "," + y + " is 0x" + cur.ToString("X4") + ", not 0x" + from.ToString("X4"));
+            map[o] = (byte)(to & 0xFF);
+            map[o + 1] = (byte)(to >> 8);
+            landDone++;
+        }
+        log.AppendFormat("land: {0} cell(s) repainted\r\n", landDone);
+
+        Directory.CreateDirectory(outDir);
+        File.WriteAllBytes(Path.Combine(outDir, "staidx2.mul"), idx);
+        File.WriteAllBytes(Path.Combine(outDir, "statics2.mul"), sta);
+        File.WriteAllBytes(Path.Combine(outDir, "map2.mul"), map);
+        return log.ToString();
+    }
+
+    private static string Key(int id, int x, int y, int z, int hue)
+    {
+        return id + "," + x + "," + y + "," + z + "," + hue;
+    }
+}
+'@
+
 Add-Type -TypeDefinition $MapMergeSource
 
 # ---------------------------------------------------------------- folders
@@ -211,8 +344,9 @@ function Find-DataDir {
   return $null
 }
 if (-not $DataDir) { $DataDir = Find-DataDir }
-if (-not $DataDir -or -not (Test-Path (Join-Path $DataDir "map0.mul"))) {
-  Fail "Could not find the UO data folder with map0.mul. Run again with -DataDir `"<that folder>`"."
+$needFile = "map0.mul"; if ($Rockslides) { $needFile = "map2.mul" }
+if (-not $DataDir -or -not (Test-Path (Join-Path $DataDir $needFile))) {
+  Fail "Could not find the UO data folder with $needFile. Run again with -DataDir `"<that folder>`"."
 }
 $files = @("map0.mul", "staidx0.mul", "statics0.mul")
 $modern = Join-Path $DataDir "_backup-modern-map"
@@ -220,13 +354,104 @@ $classic = Join-Path $DataDir "_backup-classic-map"
 Write-Host "UO data folder: $DataDir"
 
 # ---------------------------------------------------------------- not open?
-foreach ($f in $files) {
+$lockFiles = $files; if ($Rockslides) { $lockFiles = @() }   # -Rockslides checks its own files
+foreach ($f in $lockFiles) {
   $p = Join-Path $DataDir $f
   try {
     $s = [System.IO.File]::Open($p, 'Open', 'ReadWrite', 'None'); $s.Close()
   } catch {
     Fail "$f is in use. Close the ModernUO server and ClassicUO, then run this again."
   }
+}
+
+# ---------------------------------------------------------------- Rockslides
+# -Rockslides (client v21): the Ilshenar rockslides the shard's server no
+# longer has (boulders and rocks in the passes, the cave entrance to Central
+# Ilshenar) are taken out of this install's map the same way the server's
+# files were edited, so players walk where the server lets them. Files:
+# staidx2.mul, statics2.mul, map2.mul. rockslides\rockslides-removed.csv and
+# land-fix.csv (beside this script) list every change. Only stock 7.0.23.1
+# files are touched (SHA-256 checked before and after); anything else is left
+# alone. Exit code: 0 done or already done, 2 left alone (not stock), 1 failed.
+#   - the three files go to _backup-before-rockslides first (never overwritten)
+#   - rockslides-applied.txt in the data folder records that it was done
+#   - Undo:  map-merge.ps1 -Rockslides -Revert
+if ($Rockslides) {
+  $rsFiles = @("staidx2.mul", "statics2.mul", "map2.mul")
+  $rsStock = @{
+    "staidx2.mul"  = "fce53bceb923ff858a89a21410a373e76bb7e53553f561ae80377d718d025644"
+    "statics2.mul" = "f5ade654ad697da4a259eb9408f2450e367fc4a2a50ac99b55d60efd11cc3e9c"
+    "map2.mul"     = "d2c2bc8093a28ab1e9ab11f8320ab81c1d6d1a06e3156a6840c493e3d7b3ec4b"
+  }
+  $rsDone = @{
+    "staidx2.mul"  = "cb9c75fb38a9005a15ea971c464953b8b013d0d3ebf00e757c812407250fa0ff"
+    "statics2.mul" = "3601d3a1f60ebb2389eb51466317d7c86c5265a8d6d59f6065e3ef78aaad380a"
+    "map2.mul"     = "d96b97c092cb2a4597866bee49e8360adfadb257cddde3a9a4d95c041c59c87c"
+  }
+  $rsBackup = Join-Path $DataDir "_backup-before-rockslides"
+  $rsMarker = Join-Path $DataDir "rockslides-applied.txt"
+  function Get-Sha([string]$p) { return (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() }
+  if ($Revert) {
+    if (-not (Test-Path (Join-Path $rsBackup "map2.mul"))) { Fail "No _backup-before-rockslides folder: nothing to put back." }
+    foreach ($f in $rsFiles) { Copy-Item (Join-Path $rsBackup $f) (Join-Path $DataDir $f) -Force }
+    Remove-Item $rsMarker -ErrorAction SilentlyContinue
+    Write-Host "Put the Ilshenar files back as they were before the rockslide removal." -ForegroundColor Green
+    Done 0
+  }
+  foreach ($f in $rsFiles) {
+    if (-not (Test-Path (Join-Path $DataDir $f))) { Write-Host "No $f in ${DataDir}: the rockslides are left alone." -ForegroundColor Yellow; Done 2 }
+  }
+  $have = @{}
+  foreach ($f in $rsFiles) { $have[$f] = Get-Sha (Join-Path $DataDir $f) }
+  if (@($rsFiles | Where-Object { $have[$_] -ne $rsDone[$_] }).Count -eq 0) {
+    if (-not (Test-Path $rsMarker)) { "Ilshenar rockslides already removed (files match the server's)." | Set-Content $rsMarker -Encoding UTF8 }
+    Write-Host "The Ilshenar rockslides are already removed." -ForegroundColor Green
+    Done 0
+  }
+  $notStock = @($rsFiles | Where-Object { $have[$_] -ne $rsStock[$_] })
+  if ($notStock.Count -gt 0) {
+    Write-Host "Your $($notStock -join ', ') are not the stock 7.0.23.1 files, so the Ilshenar rockslides are left alone." -ForegroundColor Yellow
+    Done 2
+  }
+  $rsDir = Join-Path $PSScriptRoot "rockslides"
+  $csvRemoved = Join-Path $rsDir "rockslides-removed.csv"
+  $csvLand = Join-Path $rsDir "land-fix.csv"
+  if (-not (Test-Path $csvRemoved) -or -not (Test-Path $csvLand)) { Fail "rockslides\rockslides-removed.csv / land-fix.csv not found beside this script." }
+  foreach ($f in $rsFiles) {
+    try { $s = [System.IO.File]::Open((Join-Path $DataDir $f), 'Open', 'ReadWrite', 'None'); $s.Close() }
+    catch { Fail "$f is in use. Close the game (and the server), then run this again." }
+  }
+  Add-Type -TypeDefinition $RockslidesSource
+  $tmp = Join-Path $DataDir "_rockslides-tmp"
+  if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+  try {
+    $log = [Rockslides]::Apply($DataDir, $csvRemoved, $csvLand, $tmp)
+    foreach ($f in $rsFiles) {
+      if ((Get-Sha (Join-Path $tmp $f)) -ne $rsDone[$f]) { throw "$f came out different from the server's (SHA-256); nothing was changed." }
+    }
+  } catch {
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    Fail "Rockslide removal not done: $($_.Exception.Message)"
+  }
+  if (-not (Test-Path (Join-Path $rsBackup "map2.mul"))) {
+    New-Item -ItemType Directory -Force -Path $rsBackup | Out-Null
+    foreach ($f in $rsFiles) { Copy-Item (Join-Path $DataDir $f) (Join-Path $rsBackup $f) -Force }
+    Write-Host "Backed up the Ilshenar files to $rsBackup"
+  }
+  try {
+    foreach ($f in $rsFiles) { Copy-Item (Join-Path $tmp $f) (Join-Path $DataDir $f) -Force }
+    foreach ($f in $rsFiles) { if ((Get-Sha (Join-Path $DataDir $f)) -ne $rsDone[$f]) { throw "$f was not written correctly." } }
+  } catch {
+    foreach ($f in $rsFiles) { Copy-Item (Join-Path $rsBackup $f) (Join-Path $DataDir $f) -Force -ErrorAction SilentlyContinue }
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    Fail "Rockslide removal failed and the Ilshenar files were put back: $($_.Exception.Message)"
+  }
+  Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  $stamp = Get-Date -Format "yyyy-MM-dd HH:mm"
+  "Ilshenar rockslides removed $stamp`r`n$log" | Set-Content $rsMarker -Encoding UTF8
+  Write-Host $log
+  Write-Host "Done. Ilshenar now matches the server's. Undo any time with map-merge.ps1 -Rockslides -Revert" -ForegroundColor Green
+  Done 0
 }
 
 # ---------------------------------------------------------------- Magincia

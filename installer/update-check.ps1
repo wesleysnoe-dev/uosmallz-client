@@ -81,7 +81,7 @@ $HdArtLegacyUrl   = "http://uosmallz.duckdns.org:2595/"   # allowlist: never rea
 # when installer/update-check.ps1 on main carries a higher number, so bump it
 # with every change to this file or launch.vbs (the installer workflow refuses
 # a change that does not).
-$LauncherVersion = 11
+$LauncherVersion = 12
 
 # Each release also lists every file of the client zip with its size and
 # SHA-256 (the build writes it); an update then fetches only what changed.
@@ -2019,6 +2019,53 @@ function Start-Client([string]$root) {
     }
 }
 
+# ---- Ilshenar rockslides (client v21) --------------------------------------
+# v21 takes the Ilshenar rockslides out of the player's map the way the server's
+# files were edited. The client zip carries map-merge.ps1 and rockslides\*.csv in
+# Client\launcher\; once a client that has them is installed, this runs once,
+# before the game starts (nothing of the game is open): map-merge.ps1 -Rockslides
+# checks the UO folder named in Client\settings.json holds exactly the stock
+# 7.0.23.1 Ilshenar files, backs them up to _backup-before-rockslides, edits them
+# and checks the result by SHA-256. Files that are not stock (a player's own UO
+# folder) are left alone. Undo: map-merge.ps1 -Rockslides -Revert. Markers in the
+# UO folder keep it to one go: rockslides-applied.txt (done) and
+# rockslides-skipped.txt (left alone). A failed run (files in use) tries again at
+# the next start.
+function Invoke-RockslidesStep([string]$root) {
+    $p = Get-Paths $root
+    $lDir = Join-Path $p.Client "launcher"
+    $mm = Join-Path $lDir "map-merge.ps1"
+    if (-not (Test-Path -LiteralPath $mm) -or
+        -not (Test-Path -LiteralPath (Join-Path $lDir "rockslides\rockslides-removed.csv")) -or
+        -not (Test-Path -LiteralPath (Join-Path $lDir "rockslides\land-fix.csv"))) { return }
+    $settings = Join-Path $p.Client "settings.json"
+    if (-not (Test-Path -LiteralPath $settings)) { return }
+    $uo = $null
+    try { $uo = [string](Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json).ultimaonlinedirectory } catch { return }
+    if (-not $uo) { return }
+    $uo = $uo.Replace('/', '\')
+    if (-not (Test-Path -LiteralPath (Join-Path $uo "map2.mul"))) { return }
+    if ((Test-Path -LiteralPath (Join-Path $uo "rockslides-applied.txt")) -or
+        (Test-Path -LiteralPath (Join-Path $uo "rockslides-skipped.txt"))) { return }
+    if ((Get-ClientProcess $p.Client).Count -gt 0) { return }
+    $ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $proc = Start-Process -FilePath $ps -WindowStyle Hidden -PassThru -ArgumentList @(
+        "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$mm`"",
+        "-Rockslides", "-DataDir", "`"$uo`"", "-NoPause")
+    $null = $proc.Handle   # keeps ExitCode readable in Windows PowerShell 5.1
+    if (-not $proc.WaitForExit(180000)) {
+        try { $proc.Kill() } catch { }
+        Write-LaunchLog $root "rockslides: map-merge.ps1 did not finish in 3 minutes; stopped"
+        return
+    }
+    $code = $proc.ExitCode
+    Write-LaunchLog $root "rockslides: map-merge.ps1 -Rockslides exit $code"
+    if ($code -eq 2) {
+        "Ilshenar rockslides left alone: the files in this folder are not the stock 7.0.23.1 ones ($(Get-Date -Format 'yyyy-MM-dd HH:mm'))." |
+            Set-Content -LiteralPath (Join-Path $uo "rockslides-skipped.txt") -Encoding UTF8
+    }
+}
+
 # ---- main ----------------------------------------------------------------
 
 function Invoke-Launcher([string]$root) {
@@ -2124,6 +2171,7 @@ if (-not $NoMain) {
         }
     } catch { Write-LaunchLog $InstallRoot "launcher self-update skipped: $($_.Exception.Message)" }
     try { Invoke-Launcher $InstallRoot } catch { }
+    try { Invoke-RockslidesStep $InstallRoot } catch { Write-LaunchLog $InstallRoot "rockslides step failed: $($_.Exception.Message)" }
     try { Invoke-HdArt $InstallRoot } catch { }
     $proc = Start-Client $InstallRoot
     try { Watch-PendingLaunch $InstallRoot $proc } catch { Write-LaunchLog $InstallRoot "launch watch failed: $($_.Exception.Message)" }
